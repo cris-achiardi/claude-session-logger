@@ -75,7 +75,7 @@ const SECRET_VALUE_PATTERNS = [
   /(:\/\/[^\s:/@]*:)[^\s/]+(?=@)/g, // scheme://user:password@host
   // Without the header name, skip values that look like an ordinary word.
   /(\b(?:[Bb]earer|[Bb]asic)\s+)(?=\S*(?:\d|[a-z][A-Z]))[\w.~+/=-]{16,}/g,
-  /((?:password|passwd|pwd|secret|token|(?:api|access|private|secret)[_-]?key)["'`]?\s*[:=]\s*)(?:"[^"\n]{4,}"|'[^'\n]{4,}'|`[^`\n]{4,}`|[^\s"'`,;]{6,})/gi,
+  /((?:password|passwd|pwd|secret|token|(?:api|access|private|secret)[_-]?key)(?:\\?["'`])?\s*[:=]\s*)(?:\\?"[^"\n]{4,}"|'[^'\n]{4,}'|`[^`\n]{4,}`|[^\s"'`,;]{6,})/gi,
   // After the rule above, which needs the name in: Authorization: Token token="..."
   /(\bAuthorization["'`]?\s*[:=]\s*["'`]?(?:Bearer|Basic|Token)\s+)(?:\w+="[^\s",;(){}]+"|\w+='[^\s',;(){}]+'|[^\s"'`,;]+)/gi,
 ];
