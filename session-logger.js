@@ -37,6 +37,53 @@ function readJsonlLines(filePath, startLine = 0) {
   }).filter(Boolean);
 }
 
+// --- Owner-only files (POSIX; on Windows the folder's ACLs apply) ---
+// A create mode does not change something that already exists, so tighten that first.
+function tighten(target, mode) {
+  if (process.platform === "win32") return;
+  try {
+    fs.chmodSync(target, mode);
+  } catch {
+    // Not created yet, or the filesystem has no modes
+  }
+}
+
+function ensurePrivateDir(dir) {
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  tighten(dir, 0o700);
+}
+
+function writePrivate(filePath, data, { append = false } = {}) {
+  tighten(filePath, 0o600);
+  fs.writeFileSync(filePath, data, { mode: 0o600, flag: append ? "a" : "w" });
+}
+
+// --- Mask common credential formats (best effort) ---
+const MASK = "[REDACTED]";
+const SECRET_PATTERNS = [
+  /-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY(?: BLOCK)?-----|$)/g,
+  /\bsk-(?=[\w-]{0,100}\d)[\w-]{16,}/g, // Anthropic, OpenAI
+  /\b(?:[srp]k_(?:live|test)|whsec)_\w{10,}/g, // Stripe
+  /\b(?:gh[a-z]_|github_pat_|glpat-|npm_|hf_|figd_|sbp_|sb_secret_|lin_api_|GOCSPX-)[\w-]{16,}/g,
+  /\bxox[a-z]-[\w-]{10,}|\bxapp-[\w-]{10,}|hooks\.slack\.com\/services\/[\w/]+/g, // Slack
+  /\b(?:AKIA|ASIA)[A-Z0-9]{16}\b/g, // AWS
+  /\bAIza[\w-]{30,}|\bya29\.[\w.-]{16,}/g, // Google
+  /(?<![\w-])eyJ[\w-]+\.eyJ[\w-]+(?:\.[\w-]*)?/g, // JWT
+];
+// These keep their first group (the name or URL part) and mask the value.
+const SECRET_VALUE_PATTERNS = [
+  /(:\/\/[^\s:/@]*:)[^\s/]+(?=@)/g, // scheme://user:password@host
+  /(\b(?:Bearer|Basic)\s+)(?=\S*\d)[\w.~+/=-]{16,}/gi,
+  /((?:password|passwd|pwd|secret|token|(?:api|access|private|secret)[_-]?key)["'`]?\s*[:=]\s*)(?:"[^"\n]{4,}"|'[^'\n]{4,}'|`[^`\n]{4,}`|[^\s"'`,;]{6,})/gi,
+];
+
+function redact(text) {
+  if (!text) return text;
+  for (const pattern of SECRET_PATTERNS) text = text.replace(pattern, MASK);
+  for (const pattern of SECRET_VALUE_PATTERNS) text = text.replace(pattern, `$1${MASK}`);
+  return text;
+}
+
 // --- Meta file (tracks processed lines) ---
 function metaDir(logsPath, project) {
   return path.join(logsPath, project, ".meta");
@@ -56,22 +103,13 @@ function loadMeta(logsPath, project, sessionId) {
 
 function saveMeta(logsPath, project, sessionId, meta) {
   const dir = metaDir(logsPath, project);
-  fs.mkdirSync(dir, { recursive: true });
-  fs.writeFileSync(metaPath(logsPath, project, sessionId), JSON.stringify(meta, null, 2));
+  ensurePrivateDir(dir);
+  writePrivate(metaPath(logsPath, project, sessionId), JSON.stringify(meta, null, 2));
 }
 
 // --- Extract project name from cwd ---
 function projectName(cwd) {
   return path.basename(cwd);
-}
-
-// --- Sanitize string for filename ---
-function sanitizeFilename(str) {
-  return str
-    .replace(/[<>:"/\\|?*\x00-\x1f]/g, "")
-    .replace(/\s+/g, "-")
-    .substring(0, 60)
-    .replace(/-+$/, "");
 }
 
 // --- Detect system/meta content that should be skipped ---
@@ -225,11 +263,11 @@ function formatTurn(turn, turnNumber) {
   lines.push(`## Turn ${turnNumber} — ${formatTime(turn.timestamp)}`);
   lines.push("");
   lines.push("**User:**");
-  lines.push(truncate(turn.userText));
+  lines.push(truncate(redact(turn.userText))); // redact first: truncating could split a secret
   lines.push("");
   if (turn.assistantTexts.length > 0) {
     lines.push("**Claude:**");
-    lines.push(truncate(turn.assistantTexts.join("\n\n")));
+    lines.push(truncate(redact(turn.assistantTexts.join("\n\n"))));
     lines.push("");
   }
   if (turn.tools.size > 0) {
@@ -240,7 +278,7 @@ function formatTurn(turn, turnNumber) {
       const parts = f.split(/[/\\]/);
       return parts.length > 2 ? parts.slice(-2).join("/") : f;
     });
-    lines.push(`**Files:** ${shortFiles.join(", ")}`);
+    lines.push(`**Files:** ${redact(shortFiles.join(", "))}`);
   }
   if (turn.outputTokens > 0) {
     lines.push(`**Tokens:** ${turn.inputTokens.toLocaleString()} in / ${turn.outputTokens.toLocaleString()} out`);
@@ -252,11 +290,13 @@ function formatTurn(turn, turnNumber) {
 }
 
 // --- Resolve output markdown path ---
-function mdPath(logsPath, project, sessionId, firstPrompt) {
-  const slug = firstPrompt ? sanitizeFilename(firstPrompt) : "session";
+// The name holds no prompt text: file names show up in listings, sync logs and backups.
+function mdPath(logsPath, project, sessionId, started) {
+  const time = new Date(started).getTime() || Date.now();
+  const date = new Date(time).toISOString().substring(0, 10);
   const dir = path.join(logsPath, project);
-  fs.mkdirSync(dir, { recursive: true });
-  return path.join(dir, `${sessionId.substring(0, 8)}--${slug}.md`);
+  ensurePrivateDir(dir);
+  return path.join(dir, `${sessionId.substring(0, 8)}--${date}.md`);
 }
 
 // --- Main ---
@@ -329,12 +369,6 @@ async function main() {
   const branch = firstEntry?.gitBranch || "unknown";
   const started = firstEntry?.timestamp || new Date().toISOString();
 
-  // Get firstPrompt for filename
-  let firstPrompt = null;
-  if (meta.turnCount === 0 && newTurns.length > 0) {
-    firstPrompt = newTurns[0].userText;
-  }
-
   // Determine model from latest turn
   const latestModel = newTurns.length > 0
     ? newTurns[newTurns.length - 1].model
@@ -380,7 +414,7 @@ async function main() {
 
   if (!filePath) {
     // Brand new file: write frontmatter + all turns
-    filePath = mdPath(logsPath, project, sessionId, firstPrompt);
+    filePath = mdPath(logsPath, project, sessionId, started);
     const frontmatter = buildFrontmatter(
       sessionId, project, branch, started, lastTimestamp,
       effectiveTurnCount, meta.subagentCount, latestModel, "active"
@@ -388,13 +422,14 @@ async function main() {
     const turnsMd = newTurns
       .map((t, i) => formatTurn(t, meta.turnCount + i + 1))
       .join("");
-    fs.writeFileSync(filePath, frontmatter + turnsMd);
+    writePrivate(filePath, frontmatter + turnsMd);
   } else {
     // Existing file (same session or continuation): append new turns and update frontmatter
     const turnsMd = newTurns
       .map((t, i) => formatTurn(t, meta.turnCount + i + 1))
       .join("");
-    if (turnsMd) fs.appendFileSync(filePath, turnsMd);
+    ensurePrivateDir(path.dirname(filePath));
+    if (turnsMd) writePrivate(filePath, turnsMd, { append: true });
 
     updateFrontmatterField(filePath, "last_turn", lastTimestamp);
     updateFrontmatterField(filePath, "turn_count", effectiveTurnCount);
@@ -481,7 +516,7 @@ function appendContinuationSeparator(filePath, newSessionId) {
     `## --- Context reset (session: ${newSessionId.substring(0, 8)}) ---`,
     "",
   ].join("\n");
-  fs.appendFileSync(filePath, separator);
+  writePrivate(filePath, separator, { append: true });
 }
 
 // --- Update a single frontmatter field in-place ---
@@ -491,7 +526,7 @@ function updateFrontmatterField(filePath, field, value) {
     const regex = new RegExp(`^(${field}:)\\s*.*$`, "m");
     if (regex.test(content)) {
       content = content.replace(regex, `$1 ${value}`);
-      fs.writeFileSync(filePath, content);
+      writePrivate(filePath, content);
     }
   } catch {
     // Silently fail — don't break the hook

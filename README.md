@@ -21,15 +21,27 @@ Logs are organized by project name:
 ```
 <your-logs-folder>/
   my-project/
-    a1b2c3d4--fix-the-login-bug.md
-    e5f6g7h8--add-dark-mode-support.md
+    a1b2c3d4--2026-01-15.md
+    e5f6g7h8--2026-01-16.md
     .meta/
       <session-id>.json
   another-project/
     ...
 ```
 
-Each Markdown file is named `<session-prefix>--<first-prompt-slug>.md`.
+Each Markdown file is named `<session-prefix>--<start-date>.md` (UTC date). Prompt text is never used in file names.
+
+## Sensitive content
+
+**Logs are plaintext copies of your conversations.** Read this before choosing a logs folder.
+
+- **What is stored:** up to 500 characters of each prompt and of each turn's combined Claude responses, plus tool names, shortened file paths, project and branch names, session IDs, model and token counts. Tool inputs and results are not stored, apart from those file paths. The `.meta/` files hold counters and log paths, not conversation text.
+- **Masking is best effort:** common credential formats (private keys, well-known API key prefixes, JWTs, `Bearer` headers, passwords in URLs, `password=...`-style values) are replaced with `[REDACTED]`. Other secrets, such as a password written in a sentence, and personal or client data are **not** detected.
+- **Synced or shared folders:** anyone who can read a synced folder (OneDrive, Dropbox, iCloud, and on many machines `Documents`), a shared folder or its backups can read the logs. Use a local, private folder.
+- **Git:** do not commit logs. If the folder is inside a repository, add it to `.gitignore`.
+- **Permissions:** on macOS and Linux, new log folders are created as `0700` and files as `0600`, and existing project folders and log files are tightened when the logger next writes to them. An existing `logsPath` folder itself is left as it is. On Windows, the folder's own access rules (ACLs) apply.
+
+Upgrading from an earlier version does not rewrite old logs: they keep prompt text in their names and any unmasked secrets. Review or delete them, and on macOS and Linux run `chmod -R go-rwx <your-logs-folder>`.
 
 ## Installation
 
@@ -69,12 +81,12 @@ Create `~/.claude/.session-logger.json` with your desired logs folder path:
 **Windows:**
 ```json
 {
-  "logsPath": "C:\\Users\\<username>\\Documents\\claude-code-logs",
+  "logsPath": "C:\\Users\\<username>\\claude-code-logs",
   "enabled": true
 }
 ```
 
-> Replace the `logsPath` value with whatever folder you want logs saved to. The folder will be created automatically if it doesn't exist.
+> Replace the `logsPath` value with whatever folder you want logs saved to. The folder will be created automatically if it doesn't exist. Avoid synced or shared folders: see [Sensitive content](#sensitive-content).
 
 ### Step 3: Add hooks to Claude Code settings
 
