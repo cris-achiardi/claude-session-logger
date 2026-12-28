@@ -167,6 +167,8 @@ const SECRETS = {
   url: ["postgres://admin:", "hunter2pass", "@db.example.com/x"],
   env: ["DB_PASSWORD=", "hunter2pass"],
   json: ['"client_secret": "', "correct horse battery", '"'],
+  escapedJson: ['curl -d "{\\"user\\":\\"ada\\",\\"password\\":\\"', "hunter2pass", '\\"}"'],
+  escapedJsonSpaces: ['"{\\"api_key\\": \\"', "correct horse battery", '\\"}"'],
   awsSecret: ["AWS_SECRET_ACCESS_KEY=", X],
   privateKey: ["-----BEGIN RSA PRIVATE" + " KEY-----\n", X, "\n-----END RSA PRIVATE" + " KEY-----"],
 };
